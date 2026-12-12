@@ -6,27 +6,49 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      full:
-        description: 'Build and test every platform (macOS included)'
-        type: boolean
-        default: false
-  schedule:
-    - cron: '17 5 * * 1'
+      release_tag:
+        description: New release tag, for example v0.2.0 (empty builds every platform without publishing)
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 env:
   LMCLEAN_VERSION: 0.1.${{ github.run_number }}
   # Published @lmctl-ai/lmctl (lmscript compiler) used to build the examples.
   LMCTL_VERSION: 0.2.482
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      v: ${{ steps.v.outputs.v }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      # Pushes to main build Linux only and never release. A release comes from a
+      # pushed v* tag or a workflow_dispatch with release_tag.
+      - id: v
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          tag=""
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then tag="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$RELEASE_TAG" ]]; then tag="$RELEASE_TAG"; fi
+          if [[ -n "$tag" ]]; then
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release tag must look like v1.2.3, got '$tag'" >&2; exit 2; }
+            echo "v=${tag#v}" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "v=" >> "$GITHUB_OUTPUT"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
   build:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((inputs.full || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/v')) && '[{"os":"ubuntu-24.04","label":"linux-x64","ext":""},{"os":"ubuntu-24.04-arm","label":"linux-arm64","ext":""},{"os":"macos-15","label":"macos-arm64","ext":""},{"os":"macos-15-intel","label":"macos-x64","ext":""},{"os":"windows-2022","label":"windows-x64","ext":".exe"}]' || '[{"os":"ubuntu-24.04","label":"linux-x64","ext":""},{"os":"ubuntu-24.04-arm","label":"linux-arm64","ext":""},{"os":"windows-2022","label":"windows-x64","ext":".exe"}]') }}
+        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && '[{"os":"ubuntu-24.04","label":"linux-x64","ext":""},{"os":"ubuntu-24.04-arm","label":"linux-arm64","ext":""},{"os":"macos-15","label":"macos-arm64","ext":""},{"os":"macos-15-intel","label":"macos-x64","ext":""},{"os":"windows-2022","label":"windows-x64","ext":".exe"}]' || '[{"os":"ubuntu-24.04","label":"linux-x64","ext":""},{"os":"ubuntu-24.04-arm","label":"linux-arm64","ext":""},{"os":"windows-2022","label":"windows-x64","ext":".exe"}]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -35,9 +57,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: echo "LMCLEAN_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - name: Version from release tag
+        if: needs.version.outputs.release == 'true'
+        run: echo "LMCLEAN_VERSION=${{ needs.version.outputs.v }}" >> "$GITHUB_ENV"
       # dslvm is pinned by git rev in Cargo.toml, so no side-by-side
       # lmcode-rust checkout is needed; cargo fetches the exact pinned
       # runtime during the locked build.
@@ -90,8 +112,8 @@ jobs:
           path: dist/*
           if-no-files-found: error
   publish:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -101,8 +123,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Version from tag
-        run: echo "LMCLEAN_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - name: Version from release tag
+        if: needs.version.outputs.release == 'true'
+        run: echo "LMCLEAN_VERSION=${{ needs.version.outputs.v }}" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: binary-*
