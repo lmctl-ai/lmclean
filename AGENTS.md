@@ -4,6 +4,13 @@ lmclean is a native Rust host for scriptable file search and cleanup. Rules are 
 
 Start at [durable-memory/index.md](durable-memory/index.md) (purpose, decisions, build/run/test, std/REST/CLI interfaces, host flags).
 
+## Relationships
+
+```repo-map
+repo: lmctl-ai/lmclean
+depends_on: lmctl-ai/lmcode-rust   # Cargo.toml git dependency
+```
+
 ## Quick commands
 
 - `source ~/.cargo/env`, then `cargo build --release --locked`, `cargo test --locked`, `cargo clippy --all-targets`.
